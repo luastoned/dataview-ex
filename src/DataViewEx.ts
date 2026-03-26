@@ -1,4 +1,4 @@
-import { isDefined } from 'std-kit'; // example import from std-kit if needed
+import { clamp, isDefined } from 'std-kit';
 
 export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEMENT?: never }> extends DataView<TArrayBuffer> {
   // #region Fields & Constructor
@@ -57,8 +57,7 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
    * Sets the cursor to an absolute position (clamped to [0, this.byteLength]).
    */
   public setCursor(position: number): void {
-    const maxPos = this.byteLength;
-    this._cursor = Math.max(0, Math.min(position, maxPos));
+    this._cursor = clamp(position, 0, this.byteLength);
   }
 
   /**
@@ -77,10 +76,60 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
 
   // #endregion
 
+  // #region Private Helpers
+
+  private decodeBytes(bytes: readonly number[]): string {
+    return this._decoder.decode(Uint8Array.from(bytes));
+  }
+
+  private getByteSlice(offset: number, length: number): Uint8Array {
+    return new Uint8Array(this.buffer, this.byteOffset + offset, length);
+  }
+
+  private getReadableLength(offset: number, length: number): number {
+    return clamp(length, 0, this.byteLength - offset);
+  }
+
+  private readAtCursor<TResult>(byteLength: number, reader: (offset: number) => TResult): TResult {
+    const offset = this._cursor;
+    const value = reader(offset);
+    this._cursor += byteLength;
+    return value;
+  }
+
+  private readNullTerminatedBytes(offset: number, maxLength?: number): { readonly bytes: readonly number[]; readonly nextOffset: number } {
+    const bytes: number[] = [];
+    let nextOffset = offset;
+
+    while (nextOffset < this.byteLength) {
+      const value = super.getUint8(nextOffset);
+      nextOffset += 1;
+
+      if (value === 0) {
+        break;
+      }
+
+      bytes.push(value);
+      if (isDefined(maxLength) && bytes.length >= maxLength) {
+        break;
+      }
+    }
+
+    return { bytes, nextOffset };
+  }
+
+  private writeAtCursor(byteLength: number, writer: (offset: number) => void): void {
+    const offset = this._cursor;
+    writer(offset);
+    this._cursor += byteLength;
+  }
+
+  // #endregion
+
   // #region Offset-based Getters/Setters
 
   // 8-bit
-  public getInt8(byteOffset: number): number {
+  public override getInt8(byteOffset: number): number {
     return super.getInt8(byteOffset);
   }
 
@@ -88,7 +137,7 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
     return super.getUint8(byteOffset);
   }
 
-  public setInt8(byteOffset: number, value: number): void {
+  public override setInt8(byteOffset: number, value: number): void {
     super.setInt8(byteOffset, value);
   }
 
@@ -97,7 +146,7 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
   }
 
   // 16-bit
-  public getInt16(byteOffset: number, littleEndian = this._littleEndian): number {
+  public override getInt16(byteOffset: number, littleEndian = this._littleEndian): number {
     return super.getInt16(byteOffset, littleEndian);
   }
 
@@ -105,7 +154,7 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
     return super.getUint16(byteOffset, littleEndian);
   }
 
-  public setInt16(byteOffset: number, value: number, littleEndian = this._littleEndian): void {
+  public override setInt16(byteOffset: number, value: number, littleEndian = this._littleEndian): void {
     super.setInt16(byteOffset, value, littleEndian);
   }
 
@@ -114,7 +163,7 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
   }
 
   // 32-bit
-  public getInt32(byteOffset: number, littleEndian = this._littleEndian): number {
+  public override getInt32(byteOffset: number, littleEndian = this._littleEndian): number {
     return super.getInt32(byteOffset, littleEndian);
   }
 
@@ -122,7 +171,7 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
     return super.getUint32(byteOffset, littleEndian);
   }
 
-  public setInt32(byteOffset: number, value: number, littleEndian = this._littleEndian): void {
+  public override setInt32(byteOffset: number, value: number, littleEndian = this._littleEndian): void {
     super.setInt32(byteOffset, value, littleEndian);
   }
 
@@ -148,19 +197,19 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
   }
 
   // float32 / float64
-  public getFloat32(byteOffset: number, littleEndian = this._littleEndian): number {
+  public override getFloat32(byteOffset: number, littleEndian = this._littleEndian): number {
     return super.getFloat32(byteOffset, littleEndian);
   }
 
-  public setFloat32(byteOffset: number, value: number, littleEndian = this._littleEndian): void {
+  public override setFloat32(byteOffset: number, value: number, littleEndian = this._littleEndian): void {
     super.setFloat32(byteOffset, value, littleEndian);
   }
 
-  public getFloat64(byteOffset: number, littleEndian = this._littleEndian): number {
+  public override getFloat64(byteOffset: number, littleEndian = this._littleEndian): number {
     return super.getFloat64(byteOffset, littleEndian);
   }
 
-  public setFloat64(byteOffset: number, value: number, littleEndian = this._littleEndian): void {
+  public override setFloat64(byteOffset: number, value: number, littleEndian = this._littleEndian): void {
     super.setFloat64(byteOffset, value, littleEndian);
   }
 
@@ -170,117 +219,107 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
 
   // 8-bit
   public readInt8(): number {
-    const value = super.getInt8(this._cursor);
-    this._cursor += 1;
-    return value;
+    return this.readAtCursor(1, (offset) => super.getInt8(offset));
   }
 
   public readUInt8(): number {
-    const value = super.getUint8(this._cursor);
-    this._cursor += 1;
-    return value;
+    return this.readAtCursor(1, (offset) => super.getUint8(offset));
   }
 
   public writeInt8(value: number): void {
-    super.setInt8(this._cursor, value);
-    this._cursor += 1;
+    this.writeAtCursor(1, (offset) => {
+      super.setInt8(offset, value);
+    });
   }
 
   public writeUInt8(value: number): void {
-    super.setUint8(this._cursor, value);
-    this._cursor += 1;
+    this.writeAtCursor(1, (offset) => {
+      super.setUint8(offset, value);
+    });
   }
 
   // 16-bit
   public readInt16(littleEndian = this._littleEndian): number {
-    const value = super.getInt16(this._cursor, littleEndian);
-    this._cursor += 2;
-    return value;
+    return this.readAtCursor(2, (offset) => super.getInt16(offset, littleEndian));
   }
 
   public readUInt16(littleEndian = this._littleEndian): number {
-    const value = super.getUint16(this._cursor, littleEndian);
-    this._cursor += 2;
-    return value;
+    return this.readAtCursor(2, (offset) => super.getUint16(offset, littleEndian));
   }
 
   public writeInt16(value: number, littleEndian = this._littleEndian): void {
-    super.setInt16(this._cursor, value, littleEndian);
-    this._cursor += 2;
+    this.writeAtCursor(2, (offset) => {
+      super.setInt16(offset, value, littleEndian);
+    });
   }
 
   public writeUInt16(value: number, littleEndian = this._littleEndian): void {
-    super.setUint16(this._cursor, value, littleEndian);
-    this._cursor += 2;
+    this.writeAtCursor(2, (offset) => {
+      super.setUint16(offset, value, littleEndian);
+    });
   }
 
   // 32-bit
   public readInt32(littleEndian = this._littleEndian): number {
-    const value = super.getInt32(this._cursor, littleEndian);
-    this._cursor += 4;
-    return value;
+    return this.readAtCursor(4, (offset) => super.getInt32(offset, littleEndian));
   }
 
   public readUInt32(littleEndian = this._littleEndian): number {
-    const value = super.getUint32(this._cursor, littleEndian);
-    this._cursor += 4;
-    return value;
+    return this.readAtCursor(4, (offset) => super.getUint32(offset, littleEndian));
   }
 
   public writeInt32(value: number, littleEndian = this._littleEndian): void {
-    super.setInt32(this._cursor, value, littleEndian);
-    this._cursor += 4;
+    this.writeAtCursor(4, (offset) => {
+      super.setInt32(offset, value, littleEndian);
+    });
   }
 
   public writeUInt32(value: number, littleEndian = this._littleEndian): void {
-    super.setUint32(this._cursor, value, littleEndian);
-    this._cursor += 4;
+    this.writeAtCursor(4, (offset) => {
+      super.setUint32(offset, value, littleEndian);
+    });
   }
 
   // 64-bit BigInt
   public readInt64(littleEndian = this._littleEndian): bigint {
-    const value = super.getBigInt64(this._cursor, littleEndian);
-    this._cursor += 8;
-    return value;
+    return this.readAtCursor(8, (offset) => super.getBigInt64(offset, littleEndian));
   }
 
   public readUInt64(littleEndian = this._littleEndian): bigint {
-    const value = super.getBigUint64(this._cursor, littleEndian);
-    this._cursor += 8;
-    return value;
+    return this.readAtCursor(8, (offset) => super.getBigUint64(offset, littleEndian));
   }
 
   public writeInt64(value: bigint, littleEndian = this._littleEndian): void {
-    super.setBigInt64(this._cursor, value, littleEndian);
-    this._cursor += 8;
+    this.writeAtCursor(8, (offset) => {
+      super.setBigInt64(offset, value, littleEndian);
+    });
   }
 
   public writeUInt64(value: bigint, littleEndian = this._littleEndian): void {
-    super.setBigUint64(this._cursor, value, littleEndian);
-    this._cursor += 8;
+    this.writeAtCursor(8, (offset) => {
+      super.setBigUint64(offset, value, littleEndian);
+    });
   }
 
   // float32 / float64
   public readFloat32(littleEndian = this._littleEndian): number {
-    const value = super.getFloat32(this._cursor, littleEndian);
-    this._cursor += 4;
-    return value;
+    return this.readAtCursor(4, (offset) => super.getFloat32(offset, littleEndian));
   }
 
   public writeFloat32(value: number, littleEndian = this._littleEndian): void {
-    super.setFloat32(this._cursor, value, littleEndian);
-    this._cursor += 4;
+    this.writeAtCursor(4, (offset) => {
+      super.setFloat32(offset, value, littleEndian);
+    });
   }
 
   public readFloat64(littleEndian = this._littleEndian): number {
-    const value = super.getFloat64(this._cursor, littleEndian);
-    this._cursor += 8;
-    return value;
+    return this.readAtCursor(8, (offset) => super.getFloat64(offset, littleEndian));
   }
 
   public writeFloat64(value: number, littleEndian = this._littleEndian): void {
-    super.setFloat64(this._cursor, value, littleEndian);
-    this._cursor += 8;
+    this.writeAtCursor(8, (offset) => {
+      super.setFloat64(offset, value, littleEndian);
+    });
   }
 
   // #endregion
@@ -288,31 +327,16 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
   // #region String Helpers (Offset-based)
 
   /**
-   * Reads a null-terminated UTF-8 string at the absolute offset.
+   * Reads a null-terminated UTF-8 string at the provided offset within this view.
    * Stops on `\0` or end-of-buffer. Does NOT affect cursor.
    */
   public getStringZ(offset: number, maxLength?: number): string {
-    let pos = offset;
-    const bytes: number[] = [];
-    const end = this.byteOffset + this.byteLength;
-
-    while (pos < end) {
-      const val = super.getUint8(pos++);
-      if (val === 0) {
-        break; // found null terminator
-      }
-
-      bytes.push(val);
-      if (isDefined(maxLength) && bytes.length >= maxLength) {
-        break;
-      }
-    }
-
-    return this._decoder.decode(new Uint8Array(bytes));
+    const { bytes } = this.readNullTerminatedBytes(offset, maxLength);
+    return this.decodeBytes(bytes);
   }
 
   /**
-   * Writes a UTF-8 string plus `\0` at the absolute offset.
+   * Writes a UTF-8 string plus `\0` at the provided offset within this view.
    * Does NOT affect cursor.
    */
   public setStringZ(offset: number, value: string): void {
@@ -327,7 +351,7 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
   }
 
   /**
-   * Reads a fixed-length UTF-8 string from the absolute offset,
+   * Reads a fixed-length UTF-8 string from the provided offset within this view,
    * ignoring null terminators, always reading `length` bytes (clamped if needed).
    * Does NOT affect cursor.
    */
@@ -336,25 +360,17 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
       return '';
     }
 
-    let sliceLength = length;
-    const endPos = offset + length;
-    const maxEnd = this.byteOffset + this.byteLength;
-
-    // clamp if beyond buffer
-    if (endPos > maxEnd) {
-      sliceLength = maxEnd - offset;
-    }
+    const sliceLength = this.getReadableLength(offset, length);
 
     if (sliceLength <= 0) {
       return '';
     }
 
-    const slice = new Uint8Array(this.buffer, this.byteOffset + offset, sliceLength);
-    return this._decoder.decode(slice);
+    return this._decoder.decode(this.getByteSlice(offset, sliceLength));
   }
 
   /**
-   * Writes a fixed-length UTF-8 string at the absolute offset.
+   * Writes a fixed-length UTF-8 string at the provided offset within this view.
    * If shorter than `length`, extra bytes are zeroed.
    * If longer, it is truncated. Does NOT affect cursor.
    */
@@ -385,27 +401,9 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
    * Stops on `\0` or the end of buffer. Advances `_cursor` by however many bytes were read.
    */
   public readStringZ(maxLength?: number): string {
-    const bytes: number[] = [];
-    let offset = this._cursor;
-
-    while (offset < this.byteOffset + this.byteLength) {
-      const value = super.getUint8(offset);
-      offset++;
-
-      if (value === 0) {
-        break; // Found null terminator
-      }
-
-      bytes.push(value);
-      if (isDefined(maxLength) && bytes.length >= maxLength) {
-        break;
-      }
-    }
-
-    // Advance cursor by how many bytes we consumed
-    this._cursor = offset;
-
-    return this._decoder.decode(new Uint8Array(bytes));
+    const { bytes, nextOffset } = this.readNullTerminatedBytes(this._cursor, maxLength);
+    this._cursor = nextOffset;
+    return this.decodeBytes(bytes);
   }
 
   /**
@@ -432,14 +430,9 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
       return '';
     }
 
-    // If length extends beyond the buffer, clamp it
-    let sliceLength = length;
-    const endPos = this._cursor + length;
-    if (endPos > this.byteOffset + this.byteLength) {
-      sliceLength = this.byteOffset + this.byteLength - this._cursor;
-    }
+    const sliceLength = this.getReadableLength(this._cursor, length);
 
-    const slice = new Uint8Array(this.buffer, this.byteOffset + this._cursor, sliceLength);
+    const slice = this.getByteSlice(this._cursor, sliceLength);
     this._cursor += sliceLength;
 
     return this._decoder.decode(slice);
@@ -474,42 +467,41 @@ export class DataViewEx<TArrayBuffer extends ArrayBufferLike & { BYTES_PER_ELEME
 
   /**
    * Convenience getter for the underlying ArrayBuffer reference.
+   * @deprecated Use the native `buffer` property instead.
    */
   public get bufferRef(): TArrayBuffer {
     return this.buffer;
   }
 
   /**
+   * Creates a Uint8Array scoped to this view.
+   */
+  public toUint8Array(): Uint8Array {
+    return this.getByteSlice(0, this.byteLength);
+  }
+
+  /**
    * Convenience getter for the underlying ArrayBufferView.
+   * @deprecated Use `toUint8Array()` instead.
    */
   public get bufferView(): Uint8Array {
-    return new Uint8Array(this.buffer, this.byteOffset, this.byteLength);
+    return this.toUint8Array();
   }
 
   /**
    * Copies `length` bytes from another DataViewEx to this DataViewEx
-   * using absolute offsets. Does not affect either cursor.
+   * using offsets relative to each view. Does not affect either cursor.
    */
   public copyFrom(source: DataViewEx<TArrayBuffer>, sourceOffset: number, targetOffset: number, length: number): void {
-    const sourceSlice = new Uint8Array(source.buffer, source.byteOffset + sourceOffset, length);
-    const targetSlice = new Uint8Array(this.buffer, this.byteOffset + targetOffset, length);
-
-    for (let i = 0; i < length; i++) {
-      targetSlice[i] = sourceSlice[i];
-    }
+    this.getByteSlice(targetOffset, length).set(source.getByteSlice(sourceOffset, length));
   }
 
   /**
    * Copies `length` bytes from this DataViewEx to another DataViewEx
-   * using absolute offsets. Does not affect either cursor.
+   * using offsets relative to each view. Does not affect either cursor.
    */
   public copyTo(target: DataViewEx<TArrayBuffer>, targetOffset: number, sourceOffset: number, length: number): void {
-    const sourceSlice = new Uint8Array(this.buffer, this.byteOffset + sourceOffset, length);
-    const targetSlice = new Uint8Array(target.buffer, target.byteOffset + targetOffset, length);
-
-    for (let i = 0; i < length; i++) {
-      targetSlice[i] = sourceSlice[i];
-    }
+    target.getByteSlice(targetOffset, length).set(this.getByteSlice(sourceOffset, length));
   }
 
   /**

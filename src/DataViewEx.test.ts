@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+
 import { DataViewEx } from './DataViewEx';
+
+type ViewAssertionCase = {
+  readonly name: string;
+  readonly exercise: (view: DataViewEx<ArrayBuffer>) => void;
+  readonly assert: (view: DataViewEx<ArrayBuffer>) => void;
+};
 
 describe('DataViewEx', () => {
   let buffer: ArrayBuffer;
@@ -34,34 +41,124 @@ describe('DataViewEx', () => {
   });
 
   describe('basic DataView functionality', () => {
-    it('should read and write Uint8 values', () => {
-      dataView.setUint8(0, 255);
-      expect(dataView.getUint8(0)).toBe(255);
-    });
+    const roundTripCases = [
+      {
+        name: 'Uint8',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.setUint8(0, 255);
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          expect(view.getUint8(0)).toBe(255);
+        },
+      },
+      {
+        name: 'Int16',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.setInt16(0, -32768);
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          expect(view.getInt16(0)).toBe(-32768);
+        },
+      },
+      {
+        name: 'UInt32',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.setUInt32(0, 4294967295);
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          expect(view.getUInt32(0)).toBe(4294967295);
+        },
+      },
+      {
+        name: 'Float32',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.setFloat32(0, Math.fround(Math.PI));
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          expect(view.getFloat32(0)).toBeCloseTo(Math.fround(Math.PI), 5);
+        },
+      },
+      {
+        name: 'Float64',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.setFloat64(0, Math.PI);
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          expect(view.getFloat64(0)).toBe(Math.PI);
+        },
+      },
+    ] satisfies readonly ViewAssertionCase[];
 
-    it('should read and write Int16 values', () => {
-      dataView.setInt16(0, -32768);
-      expect(dataView.getInt16(0)).toBe(-32768);
+    it.each(roundTripCases)('should read and write $name values', ({ exercise, assert }) => {
+      exercise(dataView);
+      assert(dataView);
     });
+  });
 
-    it('should read and write Uint32 values', () => {
-      dataView.setUint32(0, 4294967295);
-      expect(dataView.getUint32(0)).toBe(4294967295);
-    });
+  describe('cursor-based functionality', () => {
+    const cursorRoundTripCases = [
+      {
+        name: 'Int8',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.writeInt8(-42);
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          view.resetCursor();
+          expect(view.readInt8()).toBe(-42);
+          expect(view.getCursor()).toBe(1);
+        },
+      },
+      {
+        name: 'UInt16',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.writeUInt16(0x1234);
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          view.resetCursor();
+          expect(view.readUInt16()).toBe(0x1234);
+          expect(view.getCursor()).toBe(2);
+        },
+      },
+      {
+        name: 'UInt64',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.writeUInt64(123456789n);
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          view.resetCursor();
+          expect(view.readUInt64()).toBe(123456789n);
+          expect(view.getCursor()).toBe(8);
+        },
+      },
+      {
+        name: 'Float32',
+        exercise: (view: DataViewEx<ArrayBuffer>) => {
+          view.writeFloat32(Math.fround(Math.PI));
+        },
+        assert: (view: DataViewEx<ArrayBuffer>) => {
+          view.resetCursor();
+          expect(view.readFloat32()).toBeCloseTo(Math.fround(Math.PI), 5);
+          expect(view.getCursor()).toBe(4);
+        },
+      },
+    ] satisfies readonly ViewAssertionCase[];
 
-    it('should read and write Float32 values', () => {
-      const piFloat32 = Math.fround(Math.PI);
-      dataView.setFloat32(0, piFloat32);
-      expect(dataView.getFloat32(0)).toBeCloseTo(piFloat32, 5);
-    });
-
-    it('should read and write Float64 values', () => {
-      dataView.setFloat64(0, Math.PI);
-      expect(dataView.getFloat64(0)).toBe(Math.PI);
+    it.each(cursorRoundTripCases)('should round-trip $name values through the cursor helpers', ({ exercise, assert }) => {
+      exercise(dataView);
+      assert(dataView);
     });
   });
 
   describe('endianness', () => {
+    it('should apply the configured default endianness to UInt methods', () => {
+      dataView.setEndianness(false);
+      dataView.setUInt16(0, 0x1234);
+
+      expect(dataView.getUint8(0)).toBe(0x12);
+      expect(dataView.getUint8(1)).toBe(0x34);
+      expect(dataView.getUInt16(0)).toBe(0x1234);
+    });
+
     it('should handle little endian for Uint16', () => {
       dataView.setUint16(0, 0x1234, true);
       expect(dataView.getUint8(0)).toBe(0x34);
@@ -103,6 +200,14 @@ describe('DataViewEx', () => {
 
       expect(dataView.getUint16(0, false)).toBe(0xffee);
     });
+
+    it('should expose a Uint8Array scoped to the current view', () => {
+      const subView = new DataViewEx(buffer, 4, 4);
+      const uint8View = subView.toUint8Array();
+
+      expect(uint8View.byteOffset).toBe(4);
+      expect(uint8View.byteLength).toBe(4);
+    });
   });
 
   describe('boundary conditions', () => {
@@ -118,6 +223,45 @@ describe('DataViewEx', () => {
       const testString = '';
       dataView.setStringZ(0, testString);
       expect(dataView.getStringZ(0)).toBe(testString);
+    });
+
+    it('should read unterminated strings from sub-views without reading past the view', () => {
+      const rootView = new Uint8Array(buffer);
+      rootView.set([65, 66, 67, 68], 4);
+
+      const subView = new DataViewEx(buffer, 4, 4);
+
+      expect(subView.getStringZ(0)).toBe('ABCD');
+      expect(subView.readStringZ()).toBe('ABCD');
+      expect(subView.getCursor()).toBe(4);
+    });
+
+    it('should clamp fixed-length string reads to the remaining bytes in a sub-view', () => {
+      const rootView = new Uint8Array(buffer);
+      rootView.set([65, 66, 67, 68], 4);
+
+      const subView = new DataViewEx(buffer, 4, 4);
+
+      expect(subView.getFixedString(3, 4)).toBe('D');
+
+      subView.setCursor(3);
+      expect(subView.readFixedString(4)).toBe('D');
+      expect(subView.getCursor()).toBe(4);
+    });
+
+    it('should copy bytes between views using relative offsets', () => {
+      const source = new DataViewEx(new ArrayBuffer(8));
+      const target = new DataViewEx(new ArrayBuffer(8));
+
+      source.setFixedString(2, 'ABCD', 4);
+      target.copyFrom(source, 2, 1, 4);
+
+      expect(target.getFixedString(1, 4)).toBe('ABCD');
+
+      source.setFixedString(0, 'WXYZ', 4);
+      source.copyTo(target, 4, 0, 4);
+
+      expect(target.getFixedString(4, 4)).toBe('WXYZ');
     });
   });
 
